@@ -1,0 +1,5 @@
+export const btnPrimary = "rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-black transition hover:brightness-110 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
+export const btnGhost = "rounded-full border border-white/15 px-4 py-2 text-sm transition hover:bg-white/10 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+export const btnDanger = "rounded-full bg-[var(--danger)] px-5 py-2.5 text-sm font-semibold text-black transition hover:brightness-110 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white";
+export const btnSmall = "rounded-full border border-white/15 px-3 py-1 text-xs transition hover:bg-white/10 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+export const inputCls = "w-full rounded-2xl border border-white/15 bg-white/5 px-4 py-3 text-sm outline-none focus:border-[var(--accent)] aria-[invalid=true]:border-[var(--danger)]";

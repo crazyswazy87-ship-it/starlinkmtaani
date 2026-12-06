@@ -1,0 +1,23 @@
+/* STARLINK MTAANI design tokens. Shared by portal and admin. */
+:root {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "SF Pro Display", sans-serif;
+  --radius-card: 28px;
+  --radius-pill: 999px;
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --bg: #05070d;
+  --bg-elev: rgba(255, 255, 255, 0.06);
+  --border: rgba(255, 255, 255, 0.12);
+  --text: #f5f7fb;
+  --text-dim: #9aa4b8;
+  --accent: #3dd9a4;
+  --accent-2: #6c7bff;
+  --danger: #ff6b6b;
+  --glass-blur: 24px;
+  --shadow-soft: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
+}
+body { background: var(--bg); color: var(--text); font-family: var(--font-sans); }
+.glass { background: var(--bg-elev); border: 1px solid var(--border); backdrop-filter: blur(var(--glass-blur)); border-radius: var(--radius-card); box-shadow: var(--shadow-soft); }

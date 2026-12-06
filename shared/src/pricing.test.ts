@@ -1,0 +1,11 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { effectivePrice } from "./pricing.ts";
+import type { InternetPackage } from "./types/index.ts";
+const p = (o: Partial<InternetPackage>): InternetPackage => ({ id: "a", name: "a", description: "", price: 100, durationMinutes: 60, dataLimitMB: null, downloadSpeedMbps: null, uploadSpeedMbps: null, category: "c", isActive: true, isFeatured: false, displayOrder: 0, promoPriceKsh: null, promoEndsAt: null, ...o });
+const now = new Date("2026-12-02T10:00:00Z");
+test("no promo", () => assert.equal(effectivePrice(p({}), now), 100));
+test("active promo without end", () => assert.equal(effectivePrice(p({ promoPriceKsh: 80 }), now), 80));
+test("active promo before end", () => assert.equal(effectivePrice(p({ promoPriceKsh: 80, promoEndsAt: "2026-12-03T00:00:00Z" }), now), 80));
+test("expired promo", () => assert.equal(effectivePrice(p({ promoPriceKsh: 80, promoEndsAt: "2026-12-01T00:00:00Z" }), now), 100));
+test("promo not lower than price is ignored", () => assert.equal(effectivePrice(p({ promoPriceKsh: 100 }), now), 100));
