@@ -1,8 +1,14 @@
+
 {
   "extends": "../tsconfig.base.json",
-  "include": ["src"],
+  "include": ["src/**/*.ts"],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.spec.ts"
+  ],
   "compilerOptions": {
-    "lib": ["ES2022"],
-    "types": ["node"]
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "noEmit": true
   }
 }
