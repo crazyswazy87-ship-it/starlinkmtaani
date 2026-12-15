@@ -20,17 +20,10 @@ import { fileURLToPath } from "node:url";
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const envPath = resolve(currentDir, "../../../.env");
 
-const envResult = dotenv.config({
+dotenv.config({
   path: envPath,
   quiet: true,
 });
-
-if (envResult.error) {
-  throw new Error(
-    `Unable to load root .env file. Expected location: ${envPath}. ${envResult.error.message}`
-  );
-}
-
 // --------------------------------------------------
 // Types
 // --------------------------------------------------
