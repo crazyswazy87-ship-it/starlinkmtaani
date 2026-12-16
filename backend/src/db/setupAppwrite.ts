@@ -280,6 +280,31 @@ async function setupTables(): Promise<void> {
 // 3. CREATE OR REUSE COLUMNS
 // =====================================================
 
+function assertColumnMatches(
+  tableId: string,
+  attribute: Attr,
+  existing: Record<string, unknown>
+): void {
+  const expectedType = attribute.type === "string" ? "varchar" : attribute.type;
+  const mismatches: string[] = [];
+
+  if (existing["type"] !== expectedType) mismatches.push(`type expected ${expectedType}, found ${String(existing["type"])}`);
+  if (existing["required"] !== (attribute.required ?? false)) mismatches.push(`required expected ${attribute.required ?? false}, found ${String(existing["required"])}`);
+  if (existing["array"] !== (attribute.array ?? false)) mismatches.push(`array expected ${attribute.array ?? false}, found ${String(existing["array"])}`);
+
+  if (attribute.type === "string" && existing["size"] !== (attribute.size ?? 64)) {
+    mismatches.push(`size expected ${attribute.size ?? 64}, found ${String(existing["size"])}`);
+  }
+
+  if (attribute.default !== undefined && (existing["default"] ?? null) !== attribute.default) {
+    mismatches.push(`default expected ${String(attribute.default)}, found ${String(existing["default"])}`);
+  }
+
+  if (mismatches.length) {
+    throw new Error(`Schema drift at ${tableId}.${attribute.key}: ${mismatches.join("; ")}. Fix the Appwrite column manually or migrate it before rerunning setup.`);
+  }
+}
+
 async function ensureColumn(
   tableId: string,
   attribute: Attr
@@ -287,13 +312,19 @@ async function ensureColumn(
   const key = attribute.key;
 
   try {
-    await tablesDB.getColumn({
+    const existing = await tablesDB.getColumn({
       databaseId: DATABASE_ID,
       tableId,
       key,
     });
 
-    console.log(`    = Column exists: ${key}`);
+    assertColumnMatches(
+      tableId,
+      attribute,
+      existing as unknown as Record<string, unknown>
+    );
+
+    console.log(`    = Column verified: ${key}`);
     return;
   } catch (error) {
     if (!isNotFound(error)) {
@@ -391,9 +422,17 @@ async function ensureColumn(
     console.log(`    + Column created: ${key}`);
   } catch (error) {
     if (isConflict(error)) {
-      console.log(
-        `    = Column already exists: ${key}`
+      const existing = await tablesDB.getColumn({
+        databaseId: DATABASE_ID,
+        tableId,
+        key,
+      });
+      assertColumnMatches(
+        tableId,
+        attribute,
+        existing as unknown as Record<string, unknown>
       );
+      console.log(`    = Column created by concurrent setup and verified: ${key}`);
       return;
     }
 
@@ -451,18 +490,52 @@ async function waitForColumns(): Promise<void> {
 // 5. CREATE OR REUSE INDEXES
 // =====================================================
 
+function assertIndexMatches(
+  tableId: string,
+  index: SchemaIndex,
+  existing: Record<string, unknown>
+): void {
+  const mismatches: string[] = [];
+  const columns = existing["columns"];
+  const orders = existing["orders"];
+
+  if (existing["type"] !== index.type) {
+    mismatches.push(`type expected ${index.type}, found ${String(existing["type"])}`);
+  }
+  if (!Array.isArray(columns) || columns.length !== index.attributes.length ||
+      !index.attributes.every((column, i) => columns[i] === column)) {
+    mismatches.push(`columns expected [${index.attributes.join(", ")}], found ${JSON.stringify(columns)}`);
+  }
+  if (index.orders && index.orders.length) {
+    if (!Array.isArray(orders) || orders.length !== index.orders.length ||
+        !index.orders.every((order, i) => String(orders[i]).toUpperCase() === order)) {
+      mismatches.push(`orders expected [${index.orders.join(", ")}], found ${JSON.stringify(orders)}`);
+    }
+  }
+
+  if (mismatches.length) {
+    throw new Error(`Schema drift at ${tableId} index ${index.key}: ${mismatches.join("; ")}. Fix or migrate the Appwrite index before rerunning setup.`);
+  }
+}
+
 async function ensureIndex(
   tableId: string,
   index: SchemaIndex
 ): Promise<void> {
   try {
-    await tablesDB.getIndex({
+    const existing = await tablesDB.getIndex({
       databaseId: DATABASE_ID,
       tableId,
       key: index.key,
     });
 
-    console.log(`    = Index exists: ${index.key}`);
+    assertIndexMatches(
+      tableId,
+      index,
+      existing as unknown as Record<string, unknown>
+    );
+
+    console.log(`    = Index verified: ${index.key}`);
     return;
   } catch (error) {
     if (!isNotFound(error)) {
@@ -488,9 +561,17 @@ async function ensureIndex(
     console.log(`    + Index created: ${index.key}`);
   } catch (error) {
     if (isConflict(error)) {
-      console.log(
-        `    = Index already exists: ${index.key}`
+      const existing = await tablesDB.getIndex({
+        databaseId: DATABASE_ID,
+        tableId,
+        key: index.key,
+      });
+      assertIndexMatches(
+        tableId,
+        index,
+        existing as unknown as Record<string, unknown>
       );
+      console.log(`    = Index created by concurrent setup and verified: ${index.key}`);
       return;
     }
 
