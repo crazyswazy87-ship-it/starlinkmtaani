@@ -730,7 +730,7 @@ export class AppwriteDb implements Db {
 
   async listPaymentsByStatus(status: PaymentStatus) {
     return (
-      await this.list("payments", [
+      await this.listAll("payments", [
         Query.equal("transactionStatus", status),
       ])
     ).map((d) => this.toPayment(d));
@@ -843,7 +843,7 @@ export class AppwriteDb implements Db {
 
   async listSessionsByStatus(status: SessionStatus) {
     return (
-      await this.list("wifi_sessions", [
+      await this.listAll("wifi_sessions", [
         Query.equal("status", status),
       ])
     ).map((d) => this.toSession(d));
