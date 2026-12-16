@@ -58,6 +58,8 @@ export interface SessionRecord {
   lastAttemptAt: string | null;
   startTime: string | null;
   expiryTime: string | null;
+  /** Appwrite row concurrency token. Incremented on every successful CAS update. */
+  version?: number;
 }
 
 export interface RewardsRecord {
