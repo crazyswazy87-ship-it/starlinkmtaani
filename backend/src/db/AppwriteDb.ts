@@ -818,6 +818,7 @@ export class AppwriteDb implements Db {
       lastAttemptAt: str(d["lastAttemptAt"]),
       startTime: str(d["startTime"]),
       expiryTime: str(d["expiryTime"]),
+      version: (d["version"] as number) ?? 0,
     };
   }
 
@@ -899,8 +900,11 @@ export class AppwriteDb implements Db {
           return null;
         }
 
-        const { phone, ...rest } = patch;
-        const data: RowData = { ...rest };
+        const { phone, version: _callerVersion, ...rest } = patch;
+        const data: RowData = {
+          ...rest,
+          version: (current.version ?? 0) + 1,
+        };
         if (phone !== undefined) data["phoneNumber"] = phone;
 
         await this.db.updateRow({
@@ -911,7 +915,7 @@ export class AppwriteDb implements Db {
           data: clean(data),
         });
         await this.db.updateTransaction({ transactionId: tx.$id, commit: true });
-        return { ...current, ...patch };
+        return { ...current, ...patch, version: (current.version ?? 0) + 1 };
       } catch (error) {
         try {
           await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
