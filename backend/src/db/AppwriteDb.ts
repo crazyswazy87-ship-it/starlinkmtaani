@@ -824,38 +824,27 @@ export class AppwriteDb implements Db {
   async createSessionIfAbsent(
     s: SessionRecord
   ): Promise<SessionRecord> {
-    return this.mutex.run(
-      `session-purchase:${s.purchaseId}`,
-      async () => {
-        const existing = await this.getSessionByPurchase(
-          s.purchaseId
-        );
+    // The unique index on purchaseId is the cross-process guarantee.
+    // The mutex only avoids redundant reads inside this Node process.
+    return this.mutex.run(`session-purchase:${s.purchaseId}`, async () => {
+      const existing = await this.getSessionByPurchase(s.purchaseId);
+      if (existing) return existing;
 
-        if (existing) return existing;
-
-        const { id, phone, ...rest } = s;
-
-        try {
-          await this.create("wifi_sessions", id, {
-            ...rest,
-            phoneNumber: phone,
-            version: 0,
-          });
-
-          return s;
-        } catch (error) {
-          if (!isConflict(error)) throw error;
-
-          const duplicate = await this.getSessionByPurchase(
-            s.purchaseId
-          );
-
-          if (duplicate) return duplicate;
-
-          throw error;
-        }
+      const { id, phone, ...rest } = s;
+      try {
+        await this.create("wifi_sessions", id, {
+          ...rest,
+          phoneNumber: phone,
+          version: 0,
+        });
+        return s;
+      } catch (error) {
+        if (!isConflict(error)) throw error;
+        const duplicate = await this.getSessionByPurchase(s.purchaseId);
+        if (duplicate) return duplicate;
+        throw error;
       }
-    );
+    });
   }
 
   async getSession(id: string) {
