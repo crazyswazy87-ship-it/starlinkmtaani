@@ -299,7 +299,7 @@ export class AppwriteDb implements Db {
   // ============================================================
 
   async getRewardSettings(): Promise<RewardSettings> {
-    const docs = await this.list("system_settings", [
+    const docs = await this.listAll("system_settings", [
       Query.startsWith("settingName", "rewards."),
     ]);
 
@@ -457,117 +457,124 @@ export class AppwriteDb implements Db {
     return d ? this.toRewards(d) : null;
   }
 
-  applyLedger(
+  async applyLedger(
     e: LedgerEntryInput,
     expectedVersion: number
   ): Promise<LedgerResult> {
-    return this.mutex.run(
-      `rewards:${e.customerId}`,
-      async () => {
-        const cur = await this.getRewards(e.customerId);
+    if (!Number.isInteger(e.points) || e.points === 0) {
+      throw new Error("Invalid ledger points amount.");
+    }
+    if (!e.customerId || !e.referenceId) {
+      throw new Error("Ledger customerId and referenceId are required.");
+    }
 
-        if ((cur?.version ?? 0) !== expectedVersion) {
-          return {
-            ok: false,
-            reason: "VERSION_CONFLICT",
-          };
-        }
+    const tx = await this.db.createTransaction({ ttl: 60 });
 
-        if (!Number.isInteger(e.points) || e.points === 0) {
-          throw new Error("Invalid ledger points amount.");
-        }
-
-        const previous = cur?.available ?? 0;
-        const next = previous + e.points;
-
-        if (next < 0) {
-          return {
-            ok: false,
-            reason: "INSUFFICIENT",
-          };
-        }
-
-        const now = new Date().toISOString();
-
-        // The unique referenceId index prevents duplicate
-        // transactions across different backend processes.
-        try {
-          await this.create(
-            "points_transactions",
-            ID.unique(),
-            {
-              customerId: e.customerId,
-              transactionType: e.type,
-              pointsAmount: e.points,
-              previousBalance: previous,
-              newBalance: next,
-              referenceId: e.referenceId,
-              relatedPaymentId: e.relatedPaymentId,
-              description: e.description,
-              createdAt: now,
-            }
-          );
-        } catch (error) {
-          if (isConflict(error)) {
-            return {
-              ok: false,
-              reason: "DUPLICATE",
-            };
-          }
-
-          throw error;
-        }
-
-        const fields = {
-          availablePoints: next,
-          version: (cur?.version ?? 0) + 1,
-          updatedAt: now,
-          lifetimePointsEarned:
-            (cur?.lifetimeEarned ?? 0) +
-            (
-              e.type === "purchase_reward" ||
-              e.type === "promotional_bonus"
-                ? e.points
-                : 0
-            ),
-          lifetimePointsRedeemed:
-            (cur?.lifetimeRedeemed ?? 0) +
-            (e.type === "redemption" ? -e.points : 0),
-        };
-
-        try {
-          if (cur) {
-            await this.update(
-              "customer_rewards",
-              e.customerId,
-              fields
-            );
-          } else {
-            await this.create(
-              "customer_rewards",
-              e.customerId,
-              {
-                customerId: e.customerId,
-                ...fields,
-              }
-            );
-          }
-        } catch (error) {
-          // The ledger row has already been created.
-          // Do not blindly retry the transaction.
-          // Reconciliation must repair the balance.
-          throw error;
-        }
-
-        return {
-          ok: true,
-          previousBalance: previous,
-          newBalance: next,
-        };
+    try {
+      // Read the balance as part of the same transaction whose writes are committed.
+      let rewardDoc: Doc | null = null;
+      try {
+        rewardDoc = await this.db.getRow({
+          databaseId: this.dbId,
+          tableId: "customer_rewards",
+          rowId: e.customerId,
+          transactionId: tx.$id,
+        }) as Doc;
+      } catch (error) {
+        if (!isNotFound(error)) throw error;
       }
-    );
-  }
 
+      const current = rewardDoc ? this.toRewards(rewardDoc) : null;
+      if ((current?.version ?? 0) !== expectedVersion) {
+        await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+        return { ok: false, reason: "VERSION_CONFLICT" };
+      }
+
+      const previousBalance = current?.available ?? 0;
+      const newBalance = previousBalance + e.points;
+      if (newBalance < 0) {
+        await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+        return { ok: false, reason: "INSUFFICIENT" };
+      }
+
+      const now = new Date().toISOString();
+      const rewardFields = {
+        availablePoints: newBalance,
+        version: (current?.version ?? 0) + 1,
+        updatedAt: now,
+        lifetimePointsEarned:
+          (current?.lifetimeEarned ?? 0) +
+          (e.type === "purchase_reward" || e.type === "promotional_bonus" ? e.points : 0),
+        lifetimePointsRedeemed:
+          (current?.lifetimeRedeemed ?? 0) +
+          (e.type === "redemption" ? -e.points : 0),
+      };
+
+      // Unique referenceId index is the cross-process idempotency guard.
+      await this.db.createRow({
+        databaseId: this.dbId,
+        tableId: "points_transactions",
+        rowId: ID.unique(),
+        transactionId: tx.$id,
+        data: clean({
+          customerId: e.customerId,
+          transactionType: e.type,
+          pointsAmount: e.points,
+          previousBalance,
+          newBalance,
+          referenceId: e.referenceId,
+          relatedPaymentId: e.relatedPaymentId,
+          description: e.description,
+          createdAt: now,
+        }),
+      });
+
+      if (current) {
+        await this.db.updateRow({
+          databaseId: this.dbId,
+          tableId: "customer_rewards",
+          rowId: e.customerId,
+          transactionId: tx.$id,
+          data: rewardFields,
+        });
+      } else {
+        await this.db.createRow({
+          databaseId: this.dbId,
+          tableId: "customer_rewards",
+          rowId: e.customerId,
+          transactionId: tx.$id,
+          data: { customerId: e.customerId, ...rewardFields },
+        });
+      }
+
+      await this.db.updateTransaction({ transactionId: tx.$id, commit: true });
+      return { ok: true, previousBalance, newBalance };
+    } catch (error) {
+      try {
+        await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+      } catch {
+        // Transaction may already have failed, expired, or committed.
+      }
+
+      if (isConflict(error)) {
+        // The unique reference index and reward-row version conflict both surface
+        // at commit time. Check the idempotency key first, then the version.
+        const duplicate = await this.list("points_transactions", [
+          Query.equal("referenceId", e.referenceId),
+        ]);
+        if (duplicate.length > 0) {
+          return { ok: false, reason: "DUPLICATE" };
+        }
+
+        const latest = await this.getRewards(e.customerId);
+        if ((latest?.version ?? 0) !== expectedVersion) {
+          return { ok: false, reason: "VERSION_CONFLICT" };
+        }
+      }
+
+      throw error;
+    }
+  }
   async listAllRewards() {
     return (
       await this.listAll("customer_rewards")
@@ -730,40 +737,63 @@ export class AppwriteDb implements Db {
 
   async listPaymentsByStatus(status: PaymentStatus) {
     return (
-      await this.list("payments", [
+      await this.listAll("payments", [
         Query.equal("transactionStatus", status),
+        Query.orderAsc("createdAt"),
       ])
     ).map((d) => this.toPayment(d));
   }
 
-  casPayment(
+  async casPayment(
     id: string,
     predicate: (p: PaymentRecord) => boolean,
     patch: Patch<PaymentRecord>
-  ) {
-    return this.mutex.run(
-      `payment:${id}`,
-      async () => {
-        const current = await this.getPayment(id);
+  ): Promise<PaymentRecord | null> {
+    return this.mutex.run(`payment:${id}`, async () => {
+      const tx = await this.db.createTransaction({ ttl: 60 });
+      try {
+        let raw: Doc;
+        try {
+          raw = await this.db.getRow({
+            databaseId: this.dbId,
+            tableId: "payments",
+            rowId: id,
+            transactionId: tx.$id,
+          }) as Doc;
+        } catch (error) {
+          if (isNotFound(error)) {
+            await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+            return null;
+          }
+          throw error;
+        }
 
-        if (!current || !predicate(current)) {
+        const current = this.toPayment(raw);
+        if (!predicate(current)) {
+          await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
           return null;
         }
 
-        await this.update(
-          "payments",
-          id,
-          this.fromPaymentPatch(patch)
-        );
-
-        return {
-          ...current,
-          ...patch,
-        };
+        await this.db.updateRow({
+          databaseId: this.dbId,
+          tableId: "payments",
+          rowId: id,
+          transactionId: tx.$id,
+          data: clean(this.fromPaymentPatch(patch)),
+        });
+        await this.db.updateTransaction({ transactionId: tx.$id, commit: true });
+        return { ...current, ...patch };
+      } catch (error) {
+        try {
+          await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+        } catch {
+          // Transaction may already have failed or expired.
+        }
+        if (isConflict(error) || isNotFound(error)) return null;
+        throw error;
       }
-    );
+    });
   }
-
   // ============================================================
   // WIFI SESSIONS
   // ============================================================
@@ -788,44 +818,34 @@ export class AppwriteDb implements Db {
       lastAttemptAt: str(d["lastAttemptAt"]),
       startTime: str(d["startTime"]),
       expiryTime: str(d["expiryTime"]),
+      version: (d["version"] as number) ?? 0,
     };
   }
 
   async createSessionIfAbsent(
     s: SessionRecord
   ): Promise<SessionRecord> {
-    return this.mutex.run(
-      `session-purchase:${s.purchaseId}`,
-      async () => {
-        const existing = await this.getSessionByPurchase(
-          s.purchaseId
-        );
+    // The unique index on purchaseId is the cross-process guarantee.
+    // The mutex only avoids redundant reads inside this Node process.
+    return this.mutex.run(`session-purchase:${s.purchaseId}`, async () => {
+      const existing = await this.getSessionByPurchase(s.purchaseId);
+      if (existing) return existing;
 
-        if (existing) return existing;
-
-        const { id, phone, ...rest } = s;
-
-        try {
-          await this.create("wifi_sessions", id, {
-            ...rest,
-            phoneNumber: phone,
-            version: 0,
-          });
-
-          return s;
-        } catch (error) {
-          if (!isConflict(error)) throw error;
-
-          const duplicate = await this.getSessionByPurchase(
-            s.purchaseId
-          );
-
-          if (duplicate) return duplicate;
-
-          throw error;
-        }
+      const { id, phone, ...rest } = s;
+      try {
+        await this.create("wifi_sessions", id, {
+          ...rest,
+          phoneNumber: phone,
+          version: 0,
+        });
+        return s;
+      } catch (error) {
+        if (!isConflict(error)) throw error;
+        const duplicate = await this.getSessionByPurchase(s.purchaseId);
+        if (duplicate) return duplicate;
+        throw error;
       }
-    );
+    });
   }
 
   async getSession(id: string) {
@@ -843,48 +863,70 @@ export class AppwriteDb implements Db {
 
   async listSessionsByStatus(status: SessionStatus) {
     return (
-      await this.list("wifi_sessions", [
+      await this.listAll("wifi_sessions", [
         Query.equal("status", status),
+        Query.orderAsc("expiryTime"),
       ])
     ).map((d) => this.toSession(d));
   }
 
-  casSession(
+  async casSession(
     id: string,
     predicate: (s: SessionRecord) => boolean,
     patch: Patch<SessionRecord>
-  ) {
-    return this.mutex.run(
-      `session:${id}`,
-      async () => {
-        const current = await this.getSession(id);
+  ): Promise<SessionRecord | null> {
+    return this.mutex.run(`session:${id}`, async () => {
+      const tx = await this.db.createTransaction({ ttl: 60 });
+      try {
+        let raw: Doc;
+        try {
+          raw = await this.db.getRow({
+            databaseId: this.dbId,
+            tableId: "wifi_sessions",
+            rowId: id,
+            transactionId: tx.$id,
+          }) as Doc;
+        } catch (error) {
+          if (isNotFound(error)) {
+            await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+            return null;
+          }
+          throw error;
+        }
 
-        if (!current || !predicate(current)) {
+        const current = this.toSession(raw);
+        if (!predicate(current)) {
+          await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
           return null;
         }
 
-        const {
-          id: _id,
-          phone,
-          ...rest
-        } = patch as Patch<SessionRecord> & { id?: string };
-
-        const out: RowData = { ...rest };
-
-        if (phone !== undefined) {
-          out["phoneNumber"] = phone;
-        }
-
-        await this.update("wifi_sessions", id, out);
-
-        return {
-          ...current,
-          ...patch,
+        const { phone, version: _callerVersion, ...rest } = patch;
+        const data: RowData = {
+          ...rest,
+          version: (current.version ?? 0) + 1,
         };
-      }
-    );
-  }
+        if (phone !== undefined) data["phoneNumber"] = phone;
 
+        await this.db.updateRow({
+          databaseId: this.dbId,
+          tableId: "wifi_sessions",
+          rowId: id,
+          transactionId: tx.$id,
+          data: clean(data),
+        });
+        await this.db.updateTransaction({ transactionId: tx.$id, commit: true });
+        return { ...current, ...patch, version: (current.version ?? 0) + 1 };
+      } catch (error) {
+        try {
+          await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+        } catch {
+          // Transaction may already have failed or expired.
+        }
+        if (isConflict(error) || isNotFound(error)) return null;
+        throw error;
+      }
+    });
+  }
   async listSessions(f: SessionFilter) {
     const q: string[] = [];
 
@@ -1034,44 +1076,60 @@ export class AppwriteDb implements Db {
     return rows[0] ? this.toOtp(rows[0]) : null;
   }
 
-  casOtp(
+  async casOtp(
     id: string,
     predicate: (o: OtpRecord) => boolean,
     patch: Patch<OtpRecord>
-  ) {
-    return this.mutex.run(
-      `otp:${id}`,
-      async () => {
-        const d = await this.get("otp_challenges", id);
-
-        if (!d) return null;
-
-        const current = this.toOtp(d);
-
-        if (!predicate(current)) return null;
-
-        const {
-          id: _id,
-          phone,
-          ...rest
-        } = patch as Patch<OtpRecord> & { id?: string };
-
-        const out: RowData = { ...rest };
-
-        if (phone !== undefined) {
-          out["phoneNumber"] = phone;
+  ): Promise<OtpRecord | null> {
+    return this.mutex.run(`otp:${id}`, async () => {
+      const tx = await this.db.createTransaction({ ttl: 60 });
+      try {
+        let raw: Doc;
+        try {
+          raw = await this.db.getRow({
+            databaseId: this.dbId,
+            tableId: "otp_challenges",
+            rowId: id,
+            transactionId: tx.$id,
+          }) as Doc;
+        } catch (error) {
+          if (isNotFound(error)) {
+            await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+            return null;
+          }
+          throw error;
         }
 
-        await this.update("otp_challenges", id, out);
+        const current = this.toOtp(raw);
+        if (!predicate(current)) {
+          await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+          return null;
+        }
 
-        return {
-          ...current,
-          ...patch,
-        };
+        const { phone, ...rest } = patch;
+        const data: RowData = { ...rest };
+        if (phone !== undefined) data["phoneNumber"] = phone;
+
+        await this.db.updateRow({
+          databaseId: this.dbId,
+          tableId: "otp_challenges",
+          rowId: id,
+          transactionId: tx.$id,
+          data: clean(data),
+        });
+        await this.db.updateTransaction({ transactionId: tx.$id, commit: true });
+        return { ...current, ...patch };
+      } catch (error) {
+        try {
+          await this.db.updateTransaction({ transactionId: tx.$id, rollback: true });
+        } catch {
+          // Transaction may already have failed or expired.
+        }
+        if (isConflict(error) || isNotFound(error)) return null;
+        throw error;
       }
-    );
+    });
   }
-
   // ============================================================
   // POINTS LEDGER / REPORTING
   // ============================================================

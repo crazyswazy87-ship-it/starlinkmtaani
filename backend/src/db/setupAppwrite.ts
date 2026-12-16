@@ -286,19 +286,48 @@ async function ensureColumn(
 ): Promise<void> {
   const key = attribute.key;
 
+  let existingColumn: Record<string, unknown> | null = null;
   try {
-    await tablesDB.getColumn({
+    existingColumn = await tablesDB.getColumn({
       databaseId: DATABASE_ID,
       tableId,
       key,
-    });
-
-    console.log(`    = Column exists: ${key}`);
-    return;
+    }) as unknown as Record<string, unknown>;
   } catch (error) {
-    if (!isNotFound(error)) {
-      throw error;
+    if (!isNotFound(error)) throw error;
+  }
+
+  if (existingColumn) {
+    const expectedType = attribute.type === "string"
+      ? "varchar"
+      : attribute.type;
+    const actualType = String(existingColumn["type"] ?? "").toLowerCase();
+    const actualSize = existingColumn["size"];
+    const actualRequired = existingColumn["required"];
+    const actualArray = existingColumn["array"];
+
+    const mismatches: string[] = [];
+    if (actualType !== expectedType) {
+      mismatches.push(`type expected ${expectedType}, found ${actualType || "unknown"}`);
     }
+    if (attribute.type === "string" && actualSize !== attribute.size) {
+      mismatches.push(`size expected ${attribute.size ?? 64}, found ${String(actualSize)}`);
+    }
+    if (actualRequired !== (attribute.required ?? false)) {
+      mismatches.push(`required expected ${attribute.required ?? false}, found ${String(actualRequired)}`);
+    }
+    if (actualArray !== (attribute.array ?? false)) {
+      mismatches.push(`array expected ${attribute.array ?? false}, found ${String(actualArray)}`);
+    }
+    if (mismatches.length) {
+      throw new Error(
+        `Schema mismatch for ${tableId}.${key}: ${mismatches.join("; ")}. ` +
+        "Appwrite column migrations must be performed explicitly; refusing to continue."
+      );
+    }
+
+    console.log(`    = Column verified: ${key}`);
+    return;
   }
 
   const required = attribute.required ?? false;
@@ -455,19 +484,42 @@ async function ensureIndex(
   tableId: string,
   index: SchemaIndex
 ): Promise<void> {
+  let existingIndex: Record<string, unknown> | null = null;
   try {
-    await tablesDB.getIndex({
+    existingIndex = await tablesDB.getIndex({
       databaseId: DATABASE_ID,
       tableId,
       key: index.key,
-    });
-
-    console.log(`    = Index exists: ${index.key}`);
-    return;
+    }) as unknown as Record<string, unknown>;
   } catch (error) {
-    if (!isNotFound(error)) {
-      throw error;
+    if (!isNotFound(error)) throw error;
+  }
+
+  if (existingIndex) {
+    const expectedType = convertIndexType(index.type);
+    const actualType = existingIndex["type"];
+    const actualColumns = existingIndex["columns"];
+    const actualOrders = existingIndex["orders"];
+    const expectedOrders = convertOrders(index.orders) ?? [];
+
+    const sameArray = (a: unknown, b: unknown) =>
+      Array.isArray(a) && Array.isArray(b) &&
+      a.length === b.length && a.every((value, i) => value === b[i]);
+
+    const mismatches: string[] = [];
+    if (actualType !== expectedType) mismatches.push(`type expected ${expectedType}, found ${String(actualType)}`);
+    if (!sameArray(actualColumns, index.attributes)) mismatches.push("indexed columns differ");
+    if ((Array.isArray(actualOrders) ? actualOrders : []).join(",") !== expectedOrders.join(",")) {
+      mismatches.push("sort orders differ");
     }
+    if (mismatches.length) {
+      throw new Error(
+        `Schema mismatch for index ${tableId}.${index.key}: ${mismatches.join("; ")}. ` +
+        "Appwrite index migrations must be performed explicitly; refusing to continue."
+      );
+    }
+    console.log(`    = Index verified: ${index.key}`);
+    return;
   }
 
   const orders = convertOrders(index.orders);
